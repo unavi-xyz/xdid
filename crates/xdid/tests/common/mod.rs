@@ -31,7 +31,6 @@ use xdid::{
     resolver::DidResolver,
 };
 
-/// The one response a served DID answers with.
 pub struct Reply {
     status:   StatusCode,
     location: Option<&'static str>,
@@ -61,7 +60,6 @@ pub fn resolver_with(config: Config) -> DidResolver {
     DidResolver::with_methods([Box::new(method) as Box<dyn Method>])
 }
 
-/// Permits the loopback target the test server runs on.
 pub fn local_config() -> Config {
     Config {
         target: TargetPolicy::AllowLocal,
@@ -73,8 +71,6 @@ pub fn document_body(did: &Did) -> String {
     serde_json::to_string(&Document::new(did.clone())).expect("serialization should succeed")
 }
 
-/// Serves one reply at a fresh `did:web:localhost%3A<port>`, and returns that
-/// DID.
 pub async fn serve(make: impl FnOnce(&Did) -> Reply) -> Did {
     let port = port_check::free_local_port().expect("free port should be available");
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
@@ -105,8 +101,6 @@ pub async fn serve(make: impl FnOnce(&Did) -> Reply) -> Did {
                 .await
                 .expect("listener should accept connections");
 
-            // Logged rather than asserted on. A server fault reaches the test
-            // as whatever the client concluded, which is what each test checks.
             if let Err(e) = Builder::new()
                 .serve_connection(TokioIo::new(stream), service_fn(&handler))
                 .await

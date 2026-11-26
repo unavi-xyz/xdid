@@ -103,8 +103,6 @@ async fn rejects_a_redirect() {
     assert!(detail.contains("302"), "{detail}");
 }
 
-/// The document is served, and served correctly. Refusing it is a property of
-/// the target, not of the response.
 #[tokio::test]
 async fn rejects_a_plaintext_localhost_target_by_default() {
     let did = serve(|did| Reply::ok(document_body(did))).await;

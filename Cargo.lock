@@ -2416,7 +2416,6 @@ dependencies = [
  "p256",
  "p384",
  "serde_json",
- "smallvec",
  "thiserror",
  "xdid-core",
  "zeroize",

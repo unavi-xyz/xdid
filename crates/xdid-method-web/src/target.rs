@@ -7,21 +7,16 @@ use std::net::{
 use reqwest::Url;
 use thiserror::Error;
 
-/// Which hosts a resolution may reach, and over what scheme.
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TargetPolicy {
-    /// Public unicast addresses over HTTPS.
+    /// Public unicast addresses over HTTPS only.
     #[default]
     PublicOnly,
-    /// Also permits loopback, private and link-local addresses, and plaintext
-    /// HTTP for `localhost`. Needed to resolve against a local server.
-    /// Whenever the DID being resolved is attacker-controlled, this is an SSRF
-    /// vector.
+    /// Also permits local/private addresses and plaintext HTTP for `localhost`.
     AllowLocal,
 }
 
-/// Why a target was refused.
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum TargetNotAllowed {
@@ -32,7 +27,6 @@ pub enum TargetNotAllowed {
 }
 
 impl TargetPolicy {
-    /// Whether an address may be connected to.
     #[must_use]
     pub const fn permits_address(self, ip: IpAddr) -> bool {
         match self {
@@ -41,18 +35,11 @@ impl TargetPolicy {
         }
     }
 
-    /// Whether the URL may be fetched, judging its scheme and, when its host is
-    /// a literal address, that address.
-    ///
-    /// A hostname is left alone, because resolving it here and then connecting
-    /// would be two independent lookups that a hostile resolver can answer
-    /// differently. Judge those with [`Self::permits_address`] once, on the
-    /// address actually connected to.
+    /// Checks a URL's scheme and, if its host is a literal IP, its address.
     ///
     /// # Errors
     ///
-    /// Returns [`TargetNotAllowed`] if the scheme or the literal host is
-    /// refused.
+    /// Returns [`TargetNotAllowed`] if the scheme or literal host is refused.
     pub fn permits_url(self, url: &Url) -> Result<(), TargetNotAllowed> {
         if url.scheme() != "https" && !(self == Self::AllowLocal && url.scheme() == "http") {
             return Err(TargetNotAllowed::Scheme);
@@ -67,10 +54,6 @@ impl TargetPolicy {
         Ok(())
     }
 
-    /// The scheme a `did:web` domain is fetched over. Plaintext HTTP is for a
-    /// `localhost` development server, which rarely has a certificate.
-    ///
-    /// `domain` is the DID's domain component, which may carry a port.
     #[must_use]
     pub fn scheme_for(self, domain: &str) -> &'static str {
         let host = domain.split_once(':').map_or(domain, |(host, _)| host);
@@ -83,8 +66,6 @@ impl TargetPolicy {
     }
 }
 
-/// The address a URL names directly, when its host is a literal rather than a
-/// name. An IPv6 literal is bracketed in the host string.
 fn literal_host(url: &Url) -> Option<IpAddr> {
     let host = url.host_str()?;
 
@@ -95,10 +76,6 @@ fn literal_host(url: &Url) -> Option<IpAddr> {
         .ok()
 }
 
-/// Whether the address falls outside public unicast space, and so must not be
-/// reachable by resolving an untrusted DID.
-///
-/// `IpAddr::is_global` is unstable, so the ranges are spelled out.
 const fn is_restricted(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => is_restricted_v4(ip),
@@ -135,18 +112,14 @@ const fn is_restricted_v6(ip: Ipv6Addr) -> bool {
         || ip.is_multicast()
         || (s[0] & 0xFE00) == 0xFC00
         || (s[0] & 0xFFC0) == 0xFE80
-        // 100::/64, discard-only.
+        // 100::/64 (discard-only)
         || (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0)
-        // 2001::/23, IETF protocol assignments, which includes Teredo and the
-        // benchmarking range.
+        // 2001::/23 (IETF protocol assignments)
         || (s[0] == 0x2001 && (s[1] & 0xFE00) == 0)
-        // 2001:db8::/32, documentation.
+        // 2001:db8::/32 (documentation)
         || (s[0] == 0x2001 && s[1] == 0x0db8)
 }
 
-/// The IPv4 destination an address carries, for the encodings that embed one.
-/// Each reaches the same host as the bare IPv4 address, so handling only the
-/// mapped form leaves the rest as a way around [`is_restricted_v4`].
 const fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     if let Some(mapped) = ip.to_ipv4_mapped() {
         return Some(mapped);
@@ -154,18 +127,17 @@ const fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
 
     let s = ip.segments();
 
-    // 6to4, 2002:<v4>::/48.
+    // 6to4: 2002:<v4>::/48
     if s[0] == 0x2002 {
         return Some(v4_of(s[1], s[2]));
     }
 
-    // NAT64 well-known prefix, 64:ff9b::/96.
+    // NAT64: 64:ff9b::/96
     if s[0] == 0x0064 && s[1] == 0xFF9B && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 {
         return Some(v4_of(s[6], s[7]));
     }
 
-    // IPv4-compatible, ::<v4>, deprecated by RFC 4291. `::` and `::1` also
-    // match, and both land in 0.0.0.0/8, which is restricted.
+    // IPv4-compatible: ::<v4>
     if s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0 {
         return Some(v4_of(s[6], s[7]));
     }
@@ -231,8 +203,6 @@ mod tests {
         assert!(restricted("::ffff:10.0.0.1"));
     }
 
-    /// Four encodings carry an IPv4 destination. Handling only the mapped form
-    /// leaves the other three reaching the same hosts.
     #[test]
     fn blocks_every_ipv4_embedding() {
         assert!(restricted("::127.0.0.1"), "IPv4-compatible");
@@ -261,8 +231,6 @@ mod tests {
         assert!(!restricted("2001:4860:4860::8888"));
     }
 
-    /// An embedding whose destination is public reaches a public host, so the
-    /// widened rules must not swallow the whole prefix.
     #[test]
     fn allows_a_public_ipv4_embedding() {
         assert!(!restricted("2002:808:808::"));
@@ -308,7 +276,6 @@ mod tests {
         }
     }
 
-    /// A hostname is judged once resolved, not here.
     #[test]
     fn a_hostname_is_left_to_the_address_check() {
         assert!(

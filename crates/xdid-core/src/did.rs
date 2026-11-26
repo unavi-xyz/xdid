@@ -16,7 +16,6 @@ use thiserror::Error;
 
 use crate::uri::is_idchars;
 
-/// Why a string is not a [`Did`], a [`MethodName`] or a [`MethodId`].
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ParseError {
@@ -85,8 +84,7 @@ impl Serialize for Did {
     where
         S: serde::Serializer,
     {
-        let v = self.to_string();
-        serializer.serialize_str(&v)
+        serializer.collect_str(self)
     }
 }
 
@@ -100,17 +98,10 @@ impl<'de> Deserialize<'de> for Did {
     }
 }
 
-/// The inner value is private so that a `MethodName` can only exist if it
-/// satisfies the DID syntax; [`Did`] therefore needs no validation of its own.
 #[derive(Serialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MethodName(SmolStr);
 
 impl MethodName {
-    /// Builds a name from a literal, or `None` if it is not `1*method-char`.
-    ///
-    /// Const, so a method implementation can name itself in a `const` binding
-    /// and have a bad literal rejected at compile time rather than checked on
-    /// every call.
     #[must_use]
     pub const fn from_static(name: &'static str) -> Option<Self> {
         let bytes = name.as_bytes();
@@ -157,7 +148,6 @@ impl<'de> Deserialize<'de> for MethodName {
 impl FromStr for MethodName {
     type Err = ParseError;
 
-    /// method-name = 1*method-char
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         if s.is_empty() {
             return Err(ParseError::EmptyMethodName);
@@ -174,16 +164,11 @@ impl FromStr for MethodName {
     }
 }
 
-/// The inner value is private; see [`MethodName`].
 #[derive(Serialize, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MethodId(String);
 
 impl MethodId {
     /// Encodes bytes as multibase base58btc.
-    ///
-    /// Infallible because this performs the encoding itself: the base58btc
-    /// alphabet and its `z` prefix are all `idchar`, so the result satisfies
-    /// `method-specific-id` whatever the input bytes are.
     #[must_use]
     pub fn from_base58btc(bytes: &[u8]) -> Self {
         Self(multibase::encode(Base::Base58Btc, bytes))
@@ -214,11 +199,7 @@ impl<'de> Deserialize<'de> for MethodId {
 impl FromStr for MethodId {
     type Err = ParseError;
 
-    /// method-specific-id = *( *idchar ":" ) 1*idchar
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        // The final colon-separated segment must be non-empty; interior ones
-        // may be empty. An empty id collapses the authority of a
-        // `did:web` URL.
         if s.is_empty() || s.ends_with(':') {
             return Err(ParseError::MethodIdTrailingColon);
         }

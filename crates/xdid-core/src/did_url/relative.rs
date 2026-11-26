@@ -16,13 +16,10 @@ use crate::uri::{
     is_segment,
 };
 
-/// Fields are private; see [`super::DidUrl`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RelativeDidUrl {
     path:     RelativeDidUrlPath,
-    /// [DID query](https://www.w3.org/TR/did-core/#query) ([RFC 3986 - 3.4. Query](https://www.rfc-editor.org/rfc/rfc3986#section-3.4))
     query:    Option<SmolStr>,
-    /// [DID fragment](https://www.w3.org/TR/did-core/#fragment) ([RFC 3986 - 3.5. Fragment](https://www.rfc-editor.org/rfc/rfc3986#section-3.5))
     fragment: Option<SmolStr>,
 }
 
@@ -31,25 +28,25 @@ impl RelativeDidUrl {
     ///
     /// # Errors
     ///
-    /// Returns an error if any component does not conform to
-    /// [RFC 3986](https://www.rfc-editor.org/rfc/rfc3986).
+    /// Returns an error if any component violates RFC 3986 syntax.
     pub fn new(
         path: RelativeDidUrlPath,
         query: Option<SmolStr>,
         fragment: Option<SmolStr>,
     ) -> Result<Self, ParseError> {
-        // The variants are public, so the contents may disagree with the
-        // variant.
         if RelativeDidUrlPath::from_str(path.as_str())? != path {
             return Err(ParseError::PathVariantMismatch);
         }
 
-        if [query.as_deref(), fragment.as_deref()]
-            .into_iter()
-            .flatten()
-            .any(|v| !is_query_or_fragment(v))
-        {
+        if query.as_deref().is_some_and(|v| !is_query_or_fragment(v)) {
             return Err(ParseError::Query);
+        }
+
+        if fragment
+            .as_deref()
+            .is_some_and(|v| !is_query_or_fragment(v))
+        {
+            return Err(ParseError::Fragment);
         }
 
         Ok(Self {
@@ -59,7 +56,6 @@ impl RelativeDidUrl {
         })
     }
 
-    /// Builds from components already known to be valid.
     pub(super) const fn from_parts(
         path: RelativeDidUrlPath,
         query: Option<SmolStr>,
@@ -90,16 +86,17 @@ impl RelativeDidUrl {
 
 impl Display for RelativeDidUrl {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let path = self.path.to_string();
-        let query = self
-            .query
-            .as_ref()
-            .map_or_else(String::new, |q| format!("?{q}"));
-        let fragment = self
-            .fragment
-            .as_ref()
-            .map_or_else(String::new, |f| format!("#{f}"));
-        f.write_fmt(format_args!("{path}{query}{fragment}"))
+        f.write_str(self.path.as_str())?;
+
+        if let Some(ref query) = self.query {
+            write!(f, "?{query}")?;
+        }
+
+        if let Some(ref fragment) = self.fragment {
+            write!(f, "#{fragment}")?;
+        }
+
+        Ok(())
     }
 }
 
@@ -107,7 +104,7 @@ impl FromStr for RelativeDidUrl {
     type Err = ParseError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        // Fragment first: a fragment may itself contain "?".
+        // Split fragment before query since fragments may contain '?'.
         let (rest, fragment) = match s.split_once('#') {
             Some((rest, fragment)) => (rest, Some(fragment)),
             None => (s, None),
@@ -118,12 +115,12 @@ impl FromStr for RelativeDidUrl {
             None => (rest, None),
         };
 
-        if [query, fragment]
-            .into_iter()
-            .flatten()
-            .any(|v| !is_query_or_fragment(v))
-        {
+        if query.is_some_and(|v| !is_query_or_fragment(v)) {
             return Err(ParseError::Query);
+        }
+
+        if fragment.is_some_and(|v| !is_query_or_fragment(v)) {
+            return Err(ParseError::Fragment);
         }
 
         Ok(Self {
@@ -139,8 +136,7 @@ impl Serialize for RelativeDidUrl {
     where
         S: serde::Serializer,
     {
-        let v = self.to_string();
-        serializer.serialize_str(&v)
+        serializer.collect_str(self)
     }
 }
 
@@ -155,13 +151,10 @@ impl<'de> Deserialize<'de> for RelativeDidUrl {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RelativeDidUrlPath {
-    /// Absolute-path reference. `path-absolute` from [RFC 3986](https://tools.ietf.org/html/rfc3986#section-3.3)
     Absolute(String),
-    /// Relative-path reference. `path-noscheme` from [RFC 3986](https://tools.ietf.org/html/rfc3986#section-3.3)
     NoScheme(String),
-    /// Empty path. `path-empty` from [RFC 3986](https://tools.ietf.org/html/rfc3986#section-3.3)
     Empty,
 }
 
@@ -188,8 +181,8 @@ impl FromStr for RelativeDidUrlPath {
         if path.is_empty() {
             return Ok(Self::Empty);
         }
+
         if path.starts_with('/') {
-            // path-absolute = "/" [ segment-nz *( "/" segment ) ]
             if path.starts_with("//") {
                 return Err(ParseError::PathDoubleSlash);
             }
@@ -204,8 +197,11 @@ impl FromStr for RelativeDidUrlPath {
 
             Ok(Self::Absolute(path.to_string()))
         } else {
-            // path-noscheme = segment-nz-nc *( "/" segment )
-            if !path.split('/').all(|v| is_segment(v, Segment::NzNc)) {
+            let mut segments = path.split('/');
+            let first = segments.next().unwrap_or_default();
+
+            if !is_segment(first, Segment::NzNc) || !segments.all(|v| is_segment(v, Segment::Base))
+            {
                 return Err(ParseError::PathSegment);
             }
 
@@ -230,7 +226,15 @@ mod tests {
 
     #[test]
     fn test_round_trip() {
-        for s in ["", "#key1", "/a/b?q=1#f", "foo/bar", "?q=1", "/abs"] {
+        for s in [
+            "",
+            "#key1",
+            "/a/b?q=1#f",
+            "foo/bar",
+            "foo/bar:baz",
+            "?q=1",
+            "/abs",
+        ] {
             let url = RelativeDidUrl::from_str(s).expect("valid");
             assert_eq!(url.to_string(), s);
         }

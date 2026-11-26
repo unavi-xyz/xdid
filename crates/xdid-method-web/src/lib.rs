@@ -1,6 +1,10 @@
 //! [xdid](https://github.com/unavi-xyz/xdid) implementation of [did:web](https://w3c-ccg.github.io/did-method-web/).
 
-#[cfg(all(not(feature = "tls-ring"), not(feature = "tls-aws-lc-rs")))]
+#[cfg(all(
+    not(target_family = "wasm"),
+    not(feature = "tls-ring"),
+    not(feature = "tls-aws-lc-rs")
+))]
 compile_error!("xdid-method-web: enable `tls-ring` or `tls-aws-lc-rs`");
 
 use std::time::Duration;
@@ -24,31 +28,15 @@ pub mod target;
 
 const NAME: &str = "web";
 
-/// Limits applied while resolving. The defaults assume DIDs arrive from
-/// untrusted input.
-///
-/// A browser build gets the transport the browser gives it, which exposes no
-/// controls for redirects, timeouts or address selection. Each field below says
-/// what survives there.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Rejects documents larger than this. A native build streams the body, so
-    /// an oversized or dishonestly-framed response is abandoned rather than
-    /// buffered; a browser build has already buffered it and can only check
-    /// afterwards.
+    /// Maximum response body size in bytes.
     pub max_document_bytes: u64,
-    /// Ignored by a browser build.
+    /// Ignored on wasm.
     pub connect_timeout:    Duration,
-    /// Ignored by a browser build.
+    /// Ignored on wasm.
     pub request_timeout:    Duration,
-    /// Which hosts a resolution may reach.
-    ///
-    /// [`TargetPolicy::PublicOnly`] also disables the system proxy, since a
-    /// proxy resolves the target host itself and would bypass the address
-    /// checks.
-    ///
-    /// A browser build applies the scheme rule and refuses a literal address,
-    /// but cannot judge the address a hostname resolves to.
+    /// Policy controlling which hosts and schemes may be resolved.
     pub target:             TargetPolicy,
 }
 
@@ -63,19 +51,18 @@ impl Default for Config {
     }
 }
 
-/// Keeps `reqwest` out of the public API, where its version would otherwise be
-/// part of this crate's semver contract.
 #[derive(Debug, Error)]
 #[error("failed to build the HTTP client: {0}")]
 pub struct ClientError(String);
 
+#[derive(Debug)]
 pub struct MethodDidWeb {
     client: Client,
     config: Config,
 }
 
 impl MethodDidWeb {
-    /// Create a new did:web resolver.
+    /// Create a new `did:web` resolver.
     ///
     /// # Errors
     ///
@@ -84,7 +71,7 @@ impl MethodDidWeb {
         Self::with_config(Config::default())
     }
 
-    /// Create a new did:web resolver with the given [`Config`].
+    /// Create a new `did:web` resolver with the given [`Config`].
     ///
     /// # Errors
     ///

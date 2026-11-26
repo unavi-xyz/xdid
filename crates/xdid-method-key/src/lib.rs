@@ -1,6 +1,5 @@
 //! [xdid](https://github.com/unavi-xyz/xdid) implementation of [did:key](https://w3c-ccg.github.io/did-method-key/).
 
-use parser::DidKeyParser;
 use xdid_core::{
     Method,
     MethodFuture,
@@ -18,9 +17,11 @@ mod keys;
 mod parser;
 
 pub use keys::*;
+pub use parser::ParseError;
 
 const NAME: &str = "key";
 
+#[derive(Debug, Default, Clone, Copy)]
 pub struct MethodDidKey;
 
 impl Method for MethodDidKey {
@@ -38,8 +39,7 @@ fn resolve_inner(did: &Did) -> Result<Document, ResolutionError> {
         return Err(ResolutionError::InvalidDid);
     }
 
-    let parser = DidKeyParser::default();
-    let did_key = parser.parse(did).map_err(|_| ResolutionError::InvalidDid)?;
+    let did_key = parser::parse(did).map_err(|_| ResolutionError::InvalidDid)?;
 
     let did_url = DidUrl::new(did.clone(), None, None, Some(did.method_id.as_str().into()))
         .map_err(|_| ResolutionError::InvalidDid)?;

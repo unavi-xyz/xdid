@@ -20,9 +20,7 @@ pub enum ParseError {
     InvalidDomain,
 }
 
-/// Builds the document URL for a `did:web`.
 pub fn parse_url(did: &Did, target: TargetPolicy) -> Result<Url, ParseError> {
-    // web-did = "did:web:" domain-name *( ":" path )
     let mut parts = did.method_id.as_str().split(':');
 
     let domain = decode(parts.next().unwrap_or_default())?;
@@ -35,8 +33,6 @@ pub fn parse_url(did: &Did, target: TargetPolicy) -> Result<Url, ParseError> {
     let mut url =
         Url::parse(&format!("{scheme}://{domain}")).map_err(|_| ParseError::InvalidDomain)?;
 
-    // A decoded domain can smuggle userinfo or a path into the authority; the
-    // parser reports those faithfully, so reject anything beyond a bare host.
     if url.host().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -145,9 +141,6 @@ mod tests {
         }
     }
 
-    // An empty domain collapses the authority, so `https:///.well-known/did.json`
-    // would resolve against a host named `.well-known`. Rejected by `MethodId`
-    // before a `Did` can be built at all.
     #[test]
     fn test_empty_components_rejected_by_did_syntax() {
         for did in ["did:web:", "did:web:example.com:"] {

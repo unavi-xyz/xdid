@@ -1,9 +1,5 @@
 use std::{
     error::Error,
-    fmt::{
-        Display,
-        Formatter,
-    },
     net::SocketAddr,
     sync::Arc,
     time::Duration,
@@ -21,6 +17,7 @@ use reqwest::{
     },
 };
 use rustls::crypto::CryptoProvider;
+use thiserror::Error;
 use xdid_core::ResolutionError;
 
 use super::USER_AGENT;
@@ -50,29 +47,21 @@ pub fn build(config: &Config) -> Result<Client, ClientError> {
     let mut builder = ClientBuilder::new()
         .use_preconfigured_tls(tls)
         .user_agent(USER_AGENT)
-        // A redirect would escape the target checks applied to the initial URL.
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(config.connect_timeout)
         .timeout(config.request_timeout)
-        // Judges the address the connector goes on to use, so validation and
-        // connection share one lookup instead of racing two a hostile resolver
-        // could answer differently.
         .dns_resolver(Arc::new(PolicyResolver {
             policy:  config.target,
             timeout: config.connect_timeout,
         }));
 
     if config.target == TargetPolicy::PublicOnly {
-        // A proxy resolves the target host itself and connects on our behalf,
-        // so the resolver above would only ever see the proxy's own address.
         builder = builder.no_proxy().https_only(true);
     }
 
     builder.build().map_err(|e| ClientError(e.to_string()))
 }
 
-/// The outcome this module's own errors stand for, once [`reqwest`] has wrapped
-/// them in its own.
 pub fn refusal(e: &reqwest::Error) -> Option<ResolutionError> {
     let mut cause: Option<&(dyn Error + 'static)> = Some(e);
 
@@ -100,7 +89,7 @@ pub async fn read_capped(mut res: Response, max: u64) -> Result<Vec<u8>, Resolut
     let mut buf = Vec::with_capacity(usize::try_from(cap).unwrap_or(0));
 
     while let Some(chunk) = res.chunk().await.map_err(super::fetch_failed)? {
-        if buf.len() as u64 + chunk.len() as u64 > max {
+        if (buf.len() as u64).saturating_add(chunk.len() as u64) > max {
             return Err(ResolutionError::DocumentTooLarge);
         }
 
@@ -110,9 +99,6 @@ pub async fn read_capped(mut res: Response, max: u64) -> Result<Vec<u8>, Resolut
     Ok(buf)
 }
 
-/// A [`Resolve`] that rejects a hostname resolving to an address its policy
-/// refuses, so validation and connection share one lookup instead of racing two
-/// independent ones.
 struct PolicyResolver {
     policy:  TargetPolicy,
     timeout: Duration,
@@ -125,8 +111,6 @@ impl Resolve for PolicyResolver {
         let host = name.as_str().to_owned();
 
         Box::pin(async move {
-            // The client's own timeouts start at connect, leaving this lookup
-            // as the one unbounded phase of a resolve.
             let addrs: Vec<SocketAddr> =
                 tokio::time::timeout(timeout, tokio::net::lookup_host((host.as_str(), 0)))
                     .await
@@ -143,27 +127,13 @@ impl Resolve for PolicyResolver {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Error)]
+#[error("target not allowed")]
 struct RestrictedTarget;
 
-impl Display for RestrictedTarget {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        f.write_str("target not allowed")
-    }
-}
-
-impl Error for RestrictedTarget {}
-
-#[derive(Debug)]
+#[derive(Debug, Error)]
+#[error("target lookup timed out")]
 struct TargetLookupTimedOut;
-
-impl Display for TargetLookupTimedOut {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        f.write_str("target lookup timed out")
-    }
-}
-
-impl Error for TargetLookupTimedOut {}
 
 #[cfg(test)]
 mod tests {

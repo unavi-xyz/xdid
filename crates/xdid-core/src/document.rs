@@ -23,22 +23,11 @@ use crate::{
 #[serde(rename_all = "camelCase")]
 #[serde_as]
 pub struct Document {
-    /// Held as opaque JSON so that re-serializing a resolved document does not
-    /// drop it. Entries may be strings or objects and are never interpreted.
     #[serde(rename = "@context")]
     #[serde_as(as = "Option<OneOrMany<_>>")]
     pub context:               Option<Vec<Value>>,
     pub id:                    Did,
-    /// Identifiers the subject claims are also theirs. The DID spec makes
-    /// these claims rather than assertions, and nothing here verifies them.
-    /// Confirming one means resolving it and finding a matching claim back.
     pub also_known_as:         Option<Vec<String>>,
-    /// Supplied by whoever served the document, and not verified.
-    ///
-    /// A hostile document naming another DID here cannot mislead
-    /// [`Self::resolve_verification_method`] or its siblings, which compare
-    /// each method's own `id` against [`Self::id`] and never read this. Code
-    /// that reads it directly is what needs to be careful.
     #[serde_as(as = "Option<OneOrMany<_>>")]
     pub controller:            Option<Vec<Did>>,
     pub verification_method:   Option<Vec<VerificationMethodMap>>,
@@ -51,7 +40,6 @@ pub struct Document {
 }
 
 impl Document {
-    /// An otherwise empty document for `id`.
     #[must_use]
     pub const fn new(id: Did) -> Self {
         Self {
@@ -69,12 +57,8 @@ impl Document {
         }
     }
 
-    /// The verification methods this document lists under `role`, resolved to
-    /// the maps that carry their key material.
-    ///
-    /// A method whose `id` names a different DID is skipped, so a document
-    /// cannot present another identifier's key as usable under one of its own
-    /// relationships. An entry that resolves to nothing is skipped too.
+    /// Yields resolved verification methods for `role`, skipping entries whose
+    /// `id` belongs to another DID or that fail to resolve.
     pub fn verification_methods(
         &self,
         role: VerificationRole,
@@ -95,20 +79,13 @@ impl Document {
         .unwrap_or_default()
     }
 
-    /// Returns the verification method that the provided [`DidUrl`] is
-    /// referencing, restricted to a given [`VerificationRole`].
-    ///
-    /// Runs in `O(roles + methods)`. Resolving every entry and then comparing
-    /// would be quadratic, which a hostile document can turn into seconds of
-    /// CPU for a few megabytes of input.
+    /// Resolves `url` against the verification methods listed under `role`.
     #[must_use]
     pub fn resolve_verification_method_url(
         &self,
         url: &DidUrl,
         role: VerificationRole,
     ) -> Option<&VerificationMethodMap> {
-        // Every reference that denotes `url` resolves to the same map, so the
-        // scan over `verification_method` happens at most once.
         let mut referenced = None;
 
         for method in self.methods_for(role) {
@@ -144,13 +121,8 @@ impl Document {
             .find(|method| method.id == *url)
     }
 
-    /// Resolves a [`VerificationMethod`] to its [`VerificationMethodMap`].
-    /// For embedded maps, returns the map directly. For URL references,
-    /// resolves them against this document's `verification_method` array.
-    ///
-    /// A method whose `id` names a different DID is never returned: otherwise a
-    /// document could embed a method claiming to be another identifier's key.
-    /// Its `controller` may name another DID, which this does not verify.
+    /// Resolves a [`VerificationMethod`] to its [`VerificationMethodMap`],
+    /// returning `None` if the target belongs to a different DID.
     #[must_use]
     pub fn resolve_verification_method<'a>(
         &'a self,
@@ -163,7 +135,6 @@ impl Document {
             }
             VerificationMethod::Url(url) => {
                 if *url.did() != self.id {
-                    // TODO: Support additional DID resolution?
                     return None;
                 }
 
@@ -207,7 +178,6 @@ pub struct VerificationMethodMap {
     #[serde(rename = "type")]
     pub typ:                  SmolStr,
     pub public_key_jwk:       Option<Jwk>,
-    /// Multibase encoded public key.
     pub public_key_multibase: Option<String>,
 }
 
@@ -219,11 +189,6 @@ pub struct ServiceEndpoint {
     #[serde(rename = "type")]
     #[serde_as(as = "OneOrMany<_>")]
     pub typ:              Vec<String>,
-    /// Supplied by whoever served the document, and not validated here.
-    ///
-    /// Fetching one carries the same server-side request forgery exposure as
-    /// resolving the DID itself, so judge it with the same target policy the
-    /// resolver used. `xdid-method-web` exposes that as `TargetPolicy`.
     #[serde_as(as = "OneOrMany<_>")]
     pub service_endpoint: Vec<String>,
 }

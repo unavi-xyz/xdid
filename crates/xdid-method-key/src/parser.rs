@@ -1,5 +1,4 @@
 use multibase::Base;
-use smallvec::SmallVec;
 use thiserror::Error;
 use xdid_core::did::Did;
 
@@ -8,63 +7,33 @@ use crate::keys::{
     PublicKey,
 };
 
-pub struct DidKeyParser {
-    parsers: SmallVec<[Box<dyn KeyParser>; 2]>,
-}
+const PARSERS: &[&dyn KeyParser] = &[
+    #[cfg(feature = "p256")]
+    &crate::keys::p256::Parser,
+    #[cfg(feature = "p384")]
+    &crate::keys::p384::Parser,
+];
 
-impl Default for DidKeyParser {
-    fn default() -> Self {
-        #[cfg_attr(
-            not(any(feature = "p256", feature = "p384")),
-            expect(unused_mut, reason = "every parser is behind a feature")
-        )]
-        let mut parsers = SmallVec::<[Box<dyn KeyParser>; 2]>::new();
+pub fn parse(did: &Did) -> Result<Box<dyn PublicKey>, ParseError> {
+    let (base, inner) = multibase::decode(did.method_id.as_str())?;
 
-        #[cfg(feature = "p256")]
-        parsers.push(Box::new(crate::keys::p256::Parser));
-
-        #[cfg(feature = "p384")]
-        parsers.push(Box::new(crate::keys::p384::Parser));
-
-        Self { parsers }
+    if base != Base::Base58Btc {
+        return Err(ParseError::NotBase58Btc);
     }
-}
 
-impl DidKeyParser {
-    /// Parse the public key out of a `did:key`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the DID is not a canonically encoded `did:key` for a
-    /// supported curve.
-    pub fn parse(&self, did: &Did) -> Result<Box<dyn PublicKey>, ParseError> {
-        let (base, inner) = multibase::decode(did.method_id.as_str())?;
+    for parser in PARSERS {
+        if let Some(bytes) = inner.strip_prefix(parser.code()) {
+            let key = parser.parse(bytes)?;
 
-        // did:key fixes the encoding at base58btc. Accepting any other
-        // multibase would give every key an unlimited supply of
-        // distinct DID strings.
-        if base != Base::Base58Btc {
-            return Err(ParseError::NotBase58Btc);
-        }
-
-        for parser in &self.parsers {
-            let code = parser.code();
-
-            if let Some(bytes) = inner.strip_prefix(code) {
-                let key = parser.parse(bytes)?;
-
-                // Re-deriving the DID rejects the remaining non-canonical
-                // encodings of the same key, notably uncompressed SEC1 points.
-                if key.to_did() != *did {
-                    return Err(ParseError::NotCanonical);
-                }
-
-                return Ok(key);
+            if key.to_did() != *did {
+                return Err(ParseError::NotCanonical);
             }
-        }
 
-        Err(ParseError::CodecNotSupported)
+            return Ok(key);
+        }
     }
+
+    Err(ParseError::CodecNotSupported)
 }
 
 #[derive(Error, Debug)]
@@ -100,22 +69,19 @@ mod tests {
     #[test]
     fn accepts_canonical() {
         let (did, _) = generated();
-        DidKeyParser::default()
-            .parse(&did)
-            .expect("canonical did:key should parse");
+        parse(&did).expect("canonical did:key should parse");
     }
 
     #[test]
     fn rejects_other_multibase_encodings() {
         let (_, bytes) = generated();
-        let parser = DidKeyParser::default();
 
         for base in [Base::Base64Url, Base::Base16Lower, Base::Base32Lower] {
             let did = Did::from_str(&format!("did:key:{}", multibase::encode(base, &bytes)))
                 .expect("valid DID syntax");
 
             assert!(
-                matches!(parser.parse(&did), Err(ParseError::NotBase58Btc)),
+                matches!(parse(&did), Err(ParseError::NotBase58Btc)),
                 "{base:?} must not resolve to the same key as base58btc"
             );
         }
@@ -145,9 +111,6 @@ mod tests {
         .expect("valid DID syntax");
 
         assert_ne!(did, canonical);
-        assert!(matches!(
-            DidKeyParser::default().parse(&did),
-            Err(ParseError::NotCanonical)
-        ));
+        assert!(matches!(parse(&did), Err(ParseError::NotCanonical)));
     }
 }
