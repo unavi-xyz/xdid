@@ -4,7 +4,7 @@ use jose_jwk::{
     Parameters,
 };
 use p256::{
-    EncodedPoint,
+    Sec1Point,
     SecretKey,
     ecdsa::{
         Signature,
@@ -12,10 +12,10 @@ use p256::{
         signature::Signer as _,
     },
     elliptic_curve::{
-        rand_core::OsRng,
+        Generate,
         sec1::{
-            FromEncodedPoint,
-            ToEncodedPoint,
+            FromSec1Point,
+            ToSec1Point,
         },
         zeroize::Zeroizing,
     },
@@ -46,8 +46,7 @@ pub struct P256KeyPair(SecretKey);
 
 impl DidKeyPair for P256KeyPair {
     fn generate() -> Self {
-        let mut rng = OsRng;
-        Self(SecretKey::random(&mut rng))
+        Self(SecretKey::generate())
     }
 
     fn public(&self) -> impl PublicKey {
@@ -82,12 +81,21 @@ struct Public(p256::PublicKey);
 
 impl PublicKey for Public {
     fn to_encoded_point_bytes(&self) -> Box<[u8]> {
-        self.0.to_encoded_point(true).as_bytes().into()
+        self.0.to_sec1_point(true).as_bytes().into()
     }
 
     fn to_jwk(&self) -> Jwk {
+        let point = self.0.to_sec1_point(false);
+        let x = point.x().expect("uncompressed point has an x coordinate");
+        let y = point.y().expect("uncompressed point has a y coordinate");
+
         Jwk {
-            key: Key::Ec((&self.0).into()),
+            key: Key::Ec(jose_jwk::Ec {
+                crv: jose_jwk::EcCurves::P256,
+                x:   x.to_vec().into(),
+                y:   y.to_vec().into(),
+                d:   None,
+            }),
             prm: Parameters::default(),
         }
     }
@@ -103,10 +111,9 @@ pub(crate) struct Parser;
 
 impl KeyParser for Parser {
     fn parse(&self, public_key: &[u8]) -> Result<Box<dyn PublicKey>, ParseError> {
-        let point =
-            EncodedPoint::from_bytes(public_key).map_err(|_| ParseError::InvalidPublicKey)?;
+        let point = Sec1Point::from_bytes(public_key).map_err(|_| ParseError::InvalidPublicKey)?;
 
-        let key = p256::PublicKey::from_encoded_point(&point)
+        let key = p256::PublicKey::from_sec1_point(&point)
             .into_option()
             .ok_or(ParseError::InvalidPublicKey)?;
 

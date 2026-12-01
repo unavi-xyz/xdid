@@ -90,19 +90,19 @@ mod tests {
     #[test]
     fn rejects_uncompressed_point() {
         use p256::elliptic_curve::sec1::{
-            FromEncodedPoint,
-            ToEncodedPoint,
+            FromSec1Point,
+            ToSec1Point,
         };
 
         let (canonical, inner) = generated();
 
-        let point = p256::EncodedPoint::from_bytes(&inner[2..]).expect("compressed point");
-        let key = p256::PublicKey::from_encoded_point(&point)
+        let point = p256::Sec1Point::from_bytes(&inner[2..]).expect("compressed point");
+        let key = p256::PublicKey::from_sec1_point(&point)
             .into_option()
             .expect("valid key");
 
         let mut uncompressed = inner[..2].to_vec();
-        uncompressed.extend_from_slice(key.to_encoded_point(false).as_bytes());
+        uncompressed.extend_from_slice(key.to_sec1_point(false).as_bytes());
 
         let did = Did::from_str(&format!(
             "did:key:{}",
